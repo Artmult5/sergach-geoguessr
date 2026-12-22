@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>ГеоГессер — Сергач</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #1a1a2e; color: #fff; overflow: hidden; }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #16213e; }
+  .hud { font-size: 16px; }
+  #panorama { flex: 1; min-height: 55vh; }
+  #map { height: 35vh; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+  .panel { background: #16213e; padding: 30px; border-radius: 12px; text-align: center; max-width: 420px; }
+  .panel h2 { margin-bottom: 12px; }
+  .panel p { margin-bottom: 18px; opacity: 0.8; }
+  .panel button { margin: 6px 4px; padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer; font-size: 15px; background: #e94560; color: #fff; }
+  .panel button:hover { opacity: 0.9; }
+  .panel button.secondary { background: #0f3460; }
+  #round-result { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); background: #0f3460; padding: 16px 28px; border-radius: 10px; z-index: 1001; text-align: center; }
+  #round-result button { margin-top: 10px; padding: 8px 16px; border: none; border-radius: 6px; background: #e94560; color: #fff; cursor: pointer; }
+  #guess-btn { position: fixed; bottom: 38vh; right: 20px; z-index: 999; padding: 10px 20px; background: #e94560; color: #fff; border: none; border-radius: 8px; cursor: pointer; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <span class="hud" id="hud">Раунд 1 / 5</span>
+    <span class="hud" id="score">Очки: 0</span>
+  </header>
+  <div id="panorama"></div>
+  <div id="map"></div>
+</div>
+
+<div id="overlay">
+  <div class="panel" id="start-panel">
+    <h2>ГеоГессер: Сергач</h2>
+    <p>Угадай, где на карте находится эта панорама</p>
+    <button onclick="startGame(true)">Можно двигаться</button>
+    <button onclick="startGame(false)" class="secondary">Нельзя двигаться</button>
+  </div>
+</div>
+
+<script>
+const API_KEY = 'cb427894-3656-4012-bfba-519374fd8350';
+const TOTAL_ROUNDS = 5;
+const MAX_ROUND_SCORE = 5000;
+
+const ZONES = [
+  { name: 'Сергач', weight: 70, minLat: 55.512, maxLat: 55.548, minLon: 45.435, maxLon: 45.500 },
+  { name: 'Кочко-Пожарки', weight: 30, minLat: 55.488, maxLat: 55.505, minLon: 45.475, maxLon: 45.500 }
+];
+
+let currentRound = 0;
+let totalScore = 0;
+let currentPanoramaCoords = null;
+let guessMarker = null;
+let canMove = true;
+let guessMap;
+let panorama = null;
+let pendingGuess = null;
+
+function loadYmaps() {
+  const script = document.createElement('script');
+  script.src = `https://api-maps.yandex.ru/2.1/?apikey=${API_KEY}&lang=ru_RU`;
+  script.onload = () => {
+    ymaps.ready(() => {
+      console.log('Yandex Maps API ready');
+      initMap();
+    });
+  };
+  script.onerror = () => alert('Ошибка загрузки API Яндекс.Карт. Проверь ключ и referer.');
+  document.head.appendChild(script);
+}
+
+function initMap() {
+  guessMap = new ymaps.Map('map', {
+    center: [55.520, 45.468],
+    zoom: 13,
+    controls: ['zoomControl']
+  });
+  guessMap.events.add('click', (e) => {
+    const coords = e.get('coords');
+    if (guessMarker) guessMap.geoObjects.remove(guessMarker);
+    guessMarker = new ymaps.Placemark(coords, {}, { preset: 'islands#redIcon' });
+    guessMap.geoObjects.add(guessMarker);
+    showGuessButton(coords);
+  });
+}
+
+function showGuessButton(coords) {
+  pendingGuess = coords;
+  if (document.getElementById('guess-btn')) return;
+  const btn = document.createElement('button');
+  btn.id = 'guess-btn';
+  btn.textContent = 'Угадать';
+  btn.onclick = submitGuess;
+  document.body.appendChild(btn);
+}
+
+function randomPoint() {
+  const totalWeight = ZONES.reduce((s, z) => s + z.weight, 0);
+  let r = Math.random() * totalWeight;
+  let zone = ZONES[0];
+  for (const z of ZONES) {
+    r -= z.weight;
+    if (r <= 0) { zone = z; break; }
+  }
+  const lat = zone.minLat + Math.random() * (zone.maxLat - zone.minLat);
+  const lon = zone.minLon + Math.random() * (zone.maxLon - zone.minLon);
+  return [lat, lon];
+}
+
+function findPanorama(callback, attempts = 0) {
+  if (attempts > 40) { callback(null); return; }
+  const pt = randomPoint();
+  ymaps.panorama.locate(pt).then((panoramas) => {
+    if (panoramas.length > 0) {
+      console.log('Панорама найдена в', pt);
+      callback(panoramas[0]);
+    } else {
+      findPanorama(callback, attempts + 1);
+    }
+  }).catch((err) => {
+    console.warn('locate error', err);
+    findPanorama(callback, attempts + 1);
+  });
+}
+
+window.startGame = function(canMoveMode) {
+  canMove = canMoveMode;
+  document.getElementById('overlay').style.display = 'none';
+  currentRound = 0;
+  totalScore = 0;
+  nextRound();
+};
+
+function nextRound() {
+  currentRound++;
+  if (currentRound > TOTAL_ROUNDS) { endGame(); return; }
+  updateHUD();
+  if (guessMarker) { guessMap.geoObjects.remove(guessMarker); guessMarker = null; }
+  pendingGuess = null;
+  const oldBtn = document.getElementById('guess-btn');
+  if (oldBtn) oldBtn.remove();
+
+  findPanorama((pano) => {
+    if (!pano) {
+      alert('Не удалось найти панораму. Проверь, что панорамы есть в зоне, и ключ активен.');
+      return;
+    }
+    currentPanoramaCoords = pano.getPosition();
+    if (panorama) {
+      try { panorama.destroy(); } catch(e) {}
+    }
+    panorama = pano;
+
+    const container = document.getElementById('panorama');
+    container.innerHTML = '';
+
+    try {
+      panorama.mount(container);
+      console.log('Panorama mounted');
+
+      if (!canMove) {
+        // Блокируем перемещение: перехватываем клики/тачи и не даём двигаться
+        const blockMove = (e) => {
+          // Разрешаем только вращение (drag), запрещаем клики-переходы по стрелкам
+          e.stopPropagation();
+        };
+        // Простой способ: отключить controls панорамы, если доступно
+        if (panorama.controls && panorama.controls.remove) {
+          panorama.controls.remove('panoramaMovement');
+        }
+      }
+    } catch (err) {
+      console.error('mount error', err);
+      alert('Ошибка монтирования панорамы: ' + err.message);
+    }
+  });
+}
+
+function submitGuess() {
+  if (!pendingGuess || !currentPanoramaCoords) return;
+  const distance = ymaps.coordSystem.geo.getDistance(pendingGuess, currentPanoramaCoords);
+  const score = Math.max(0, Math.round(MAX_ROUND_SCORE * Math.exp(-distance / 1500)));
+  totalScore += score;
+  updateHUD();
+
+  const btn = document.getElementById('guess-btn');
+  if (btn) btn.remove();
+
+  const res = document.createElement('div');
+  res.id = 'round-result';
+  res.innerHTML = `
+    <div>Расстояние: <b>${Math.round(distance)} м</b></div>
+    <div>Очки за раунд: <b>${score}</b></div>
+    <button onclick="continueAfterRound()">Дальше</button>
+  `;
+  document.body.appendChild(res);
+}
+
+window.continueAfterRound = function() {
+  const res = document.getElementById('round-result');
+  if (res) res.remove();
+  nextRound();
+};
+
+function updateHUD() {
+  document.getElementById('hud').textContent = `Раунд ${Math.min(currentRound, TOTAL_ROUNDS)} / ${TOTAL_ROUNDS}`;
+  document.getElementById('score').textContent = `Очки: ${totalScore}`;
+}
+
+function endGame() {
+  document.getElementById('overlay').style.display = 'flex';
+  document.getElementById('start-panel').innerHTML = `
+    <h2>Игра окончена!</h2>
+    <p style="font-size:24px;margin:16px 0">Итог: <b>${totalScore}</b> / ${TOTAL_ROUNDS * MAX_ROUND_SCORE}</p>
+    <button onclick="location.reload()">Играть снова</button>
+  `;
+}
+
+loadYmaps();
+</script>
+</body>
+</html>
