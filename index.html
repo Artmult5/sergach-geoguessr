@@ -47,9 +47,27 @@ const API_KEY = 'cb427894-3656-4012-bfba-519374fd8350';
 const TOTAL_ROUNDS = 5;
 const MAX_ROUND_SCORE = 5000;
 
-const ZONES = [
-  { name: 'Сергач', weight: 70, minLat: 55.512, maxLat: 55.548, minLon: 45.435, maxLon: 45.500 },
-  { name: 'Кочко-Пожарки', weight: 30, minLat: 55.488, maxLat: 55.505, minLon: 45.475, maxLon: 45.500 }
+// Точки-кандидаты на панорамы (улицы Сергача и Кочко-Пожарок)
+const PANO_POINTS = [
+  // Сергач — основные улицы
+  [55.5320, 45.4650], // центр
+  [55.5335, 45.4680], // ул. Свердлова
+  [55.5300, 45.4620], // Советская
+  [55.5290, 45.4680], // Красная
+  [55.5310, 45.4750], // Школьная
+  [55.5340, 45.4580], // Выездная
+  [55.5280, 45.4720], // Депутатская
+  [55.5315, 45.4600],
+  [55.5325, 45.4720],
+  [55.5295, 45.4650],
+  [55.5305, 45.4690],
+  [55.5330, 45.4640],
+  // Кочко-Пожарки
+  [55.4957, 45.4884],
+  [55.4970, 45.4900],
+  [55.4940, 45.4860],
+  [55.4965, 45.4850],
+  [55.4950, 45.4910],
 ];
 
 let currentRound = 0;
@@ -60,6 +78,7 @@ let canMove = true;
 let guessMap;
 let panorama = null;
 let pendingGuess = null;
+const usedPoints = [];
 
 function loadYmaps() {
   const script = document.createElement('script');
@@ -70,7 +89,7 @@ function loadYmaps() {
       initMap();
     });
   };
-  script.onerror = () => alert('Ошибка загрузки API Яндекс.Карт. Проверь ключ и referer.');
+  script.onerror = () => alert('Ошибка загрузки API Яндекс.Карт.');
   document.head.appendChild(script);
 }
 
@@ -99,33 +118,43 @@ function showGuessButton(coords) {
   document.body.appendChild(btn);
 }
 
-function randomPoint() {
-  const totalWeight = ZONES.reduce((s, z) => s + z.weight, 0);
-  let r = Math.random() * totalWeight;
-  let zone = ZONES[0];
-  for (const z of ZONES) {
-    r -= z.weight;
-    if (r <= 0) { zone = z; break; }
+// Перемешиваем точки и ищем среди них
+function findPanorama(callback) {
+  const available = PANO_POINTS.filter((_, i) => !usedPoints.includes(i));
+  const pool = available.length > 0 ? available : PANO_POINTS;
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+
+  let i = 0;
+  function tryNext() {
+    if (i >= shuffled.length) {
+      // Не нашли ни на одной точке — попробуем случайные в квадрате
+      findRandom(callback, 0);
+      return;
+    }
+    const pt = shuffled[i++];
+    ymaps.panorama.locate(pt).then((panoramas) => {
+      if (panoramas.length > 0) {
+        console.log('Панорама найдена в', pt);
+        callback(panoramas[0], pt);
+      } else {
+        tryNext();
+      }
+    }).catch((err) => {
+      console.warn('locate error', pt, err);
+      tryNext();
+    });
   }
-  const lat = zone.minLat + Math.random() * (zone.maxLat - zone.minLat);
-  const lon = zone.minLon + Math.random() * (zone.maxLon - zone.minLon);
-  return [lat, lon];
+  tryNext();
 }
 
-function findPanorama(callback, attempts = 0) {
-  if (attempts > 40) { callback(null); return; }
-  const pt = randomPoint();
-  ymaps.panorama.locate(pt).then((panoramas) => {
-    if (panoramas.length > 0) {
-      console.log('Панорама найдена в', pt);
-      callback(panoramas[0]);
-    } else {
-      findPanorama(callback, attempts + 1);
-    }
-  }).catch((err) => {
-    console.warn('locate error', err);
-    findPanorama(callback, attempts + 1);
-  });
+function findRandom(callback, attempts) {
+  if (attempts > 30) { callback(null); return; }
+  const lat = 55.512 + Math.random() * (55.548 - 55.512);
+  const lon = 45.435 + Math.random() * (45.500 - 45.435);
+  ymaps.panorama.locate([lat, lon]).then((panoramas) => {
+    if (panoramas.length > 0) callback(panoramas[0]);
+    else findRandom(callback, attempts + 1);
+  }).catch(() => findRandom(callback, attempts + 1));
 }
 
 window.startGame = function(canMoveMode) {
@@ -133,6 +162,7 @@ window.startGame = function(canMoveMode) {
   document.getElementById('overlay').style.display = 'none';
   currentRound = 0;
   totalScore = 0;
+  usedPoints.length = 0;
   nextRound();
 };
 
@@ -145,12 +175,16 @@ function nextRound() {
   const oldBtn = document.getElementById('guess-btn');
   if (oldBtn) oldBtn.remove();
 
-  findPanorama((pano) => {
+  findPanorama((pano, pt) => {
     if (!pano) {
-      alert('Не удалось найти панораму. Проверь, что панорамы есть в зоне, и ключ активен.');
+      alert('Не удалось найти панораму. Проверь, что панорамы есть в зоне и ключ активен.');
       return;
     }
     currentPanoramaCoords = pano.getPosition();
+    if (pt) {
+      const idx = PANO_POINTS.findIndex(p => p[0] === pt[0] && p[1] === pt[1]);
+      if (idx !== -1) usedPoints.push(idx);
+    }
     if (panorama) {
       try { panorama.destroy(); } catch(e) {}
     }
@@ -164,15 +198,12 @@ function nextRound() {
       console.log('Panorama mounted');
 
       if (!canMove) {
-        // Блокируем перемещение: перехватываем клики/тачи и не даём двигаться
-        const blockMove = (e) => {
-          // Разрешаем только вращение (drag), запрещаем клики-переходы по стрелкам
-          e.stopPropagation();
-        };
-        // Простой способ: отключить controls панорамы, если доступно
-        if (panorama.controls && panorama.controls.remove) {
-          panorama.controls.remove('panoramaMovement');
-        }
+        // Отключаем элементы управления перемещением
+        try {
+          if (panorama.controls && panorama.controls.remove) {
+            panorama.controls.remove('panoramaMovement');
+          }
+        } catch(e) { console.warn('controls err', e); }
       }
     } catch (err) {
       console.error('mount error', err);
